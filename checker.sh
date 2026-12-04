@@ -1,11 +1,28 @@
 #!/usr/bin/env bash
 
 HOST="${1:-www.youtube.com}"
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# Create a uniquely named temporary directory
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/p256-check.XXXXXX") || {
+    echo "ERROR: Unable to create temporary directory." >&2
+    exit 1
+}
+
+# Safely clean up only the files created by this script
+cleanup() {
+    if [[ -n "${TMP:-}" && -d "$TMP" && ! -L "$TMP" ]]; then
+        find "$TMP" -mindepth 1 -maxdepth 1 \
+            -type f -name 'cert*.pem' -delete
+
+        # Remove the directory only if it is now empty
+        rmdir -- "$TMP" 2>/dev/null || {
+            echo "WARNING: Temporary directory not empty; left in place: $TMP" >&2
+        }
+    fi
+}
+
+trap cleanup EXIT
 
 echo "Checking certificate chain: $HOST"
-echo "========================================"
 
 # Retrieve and split certificates
 openssl s_client \
@@ -61,12 +78,12 @@ for CERT in "$TMP"/cert*.pem; do
 
     if echo "$KEY" | grep -q "ASN1 OID: prime256v1"; then
         echo "  KEY: P-256"
-        echo "  RESULT: NOT SECURE"
+        echo "  RESULT: WEAK"
         UNSAFE=1
 
     elif echo "$KEY" | grep -q "ASN1 OID: secp384r1"; then
         echo "  KEY: P-384"
-        echo "  RESULT: SECURE"
+        echo "  RESULT: STRONG"
 
     elif echo "$KEY" | grep -q "Public-Key:.*"; then
         if echo "$KEY" | grep -q "ASN1 OID:"; then
@@ -75,7 +92,7 @@ for CERT in "$TMP"/cert*.pem; do
             [ "$UNSAFE" -ne 1 ] && UNSAFE=2
         else
             echo "  KEY: RSA or other algorithm"
-            echo "  RESULT: SECURE (under this P-256 rule)"
+            echo "  RESULT: STRONG (under this P-256 rule)"
         fi
     else
         echo "  RESULT: REVIEW REQUIRED"
@@ -84,22 +101,22 @@ for CERT in "$TMP"/cert*.pem; do
 done
 
 echo
-echo "========================================"
 
 case "$UNSAFE" in
     1)
-        echo "FINAL RESULT: NOT SECURE"
-        echo "P-256 CA public key detected."
+        echo "FINAL RESULT: $HOST WEAK"
+        echo "Reason: P-256 CA public key detected."
         ;;
     2)
-        echo "FINAL RESULT: REVIEW REQUIRED"
+        echo "FINAL RESULT: $HOST REVIEW REQUIRED"
         ;;
     0)
-        echo "FINAL RESULT: SECURE (supplied CA certificates)"
+        echo "FINAL RESULT: $HOST STRONG (supplied CA certificates)"
         ;;
 esac
 
 echo
 echo "Certificates received: $COUNT"
 echo "NOTE: This checks supplied CA certificates, not the complete Chrome trust path."
+echo
 
